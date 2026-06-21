@@ -40,7 +40,7 @@ def is_over_specific_tag(tag: str) -> bool:
     return any(marker in tag for marker in over_specific_markers)
 
 
-def clean_tag_list(text: str, candidates: list[dict[str, Any]], limit: int) -> str:
+def clean_tag_list(text: str, candidates: list[dict[str, Any]], limit: int | None) -> str:
     cleaned = []
     seen = set()
 
@@ -54,7 +54,7 @@ def clean_tag_list(text: str, candidates: list[dict[str, Any]], limit: int) -> s
             continue
         cleaned.append(tag)
         seen.add(tag)
-        if len(cleaned) >= limit:
+        if limit is not None and len(cleaned) >= limit:
             break
 
     return ", ".join(cleaned)
@@ -64,13 +64,15 @@ def is_valid_tag(tag: str) -> bool:
     return bool(tag) and bool(re.fullmatch(r"[A-Za-z0-9_:'!().\-]+", tag))
 
 
-def fallback_tag_list(candidates: list[dict[str, Any]], limit: int) -> str:
+def fallback_tag_list(candidates: list[dict[str, Any]], limit: int | None) -> str:
     tags = [
         item["tag"]
         for item in candidates
         if not is_over_specific_tag(item["tag"])
     ]
-    return ", ".join(tags[:limit])
+    if limit is not None:
+        tags = tags[:limit]
+    return ", ".join(tags)
 
 
 def merge_candidates(
@@ -147,9 +149,14 @@ def format_candidates(candidates: list[dict[str, Any]]) -> str:
 def build_chat_messages(
     prompt: str,
     candidates: list[dict[str, Any]],
-    target_count: int,
+    target_count: int | None,
 ) -> list[dict[str, str]]:
     candidate_text = format_candidates(candidates)
+    target_text = (
+        f"Target tag count: at most {target_count}\n\n"
+        if target_count is not None
+        else ""
+    )
     return [
         {
             "role": "system",
@@ -163,7 +170,6 @@ def build_chat_messages(
                 "Avoid character-specific, series-specific, school-specific, and "
                 "copyright-specific tags unless the image description names them. "
                 "Do not include multiple alternate school uniform variants. "
-                "Return no more tags than requested. "
                 "Return only a comma-separated tag list, with no explanation."
             ),
         },
@@ -171,7 +177,7 @@ def build_chat_messages(
             "role": "user",
             "content": (
                 f"Image description:\n{prompt}\n\n"
-                f"Target tag count: at most {target_count}\n\n"
+                f"{target_text}"
                 "Useful baseline quality tags may include: masterpiece, best_quality, "
                 "highres, absurdres, detailed, detailed_face, detailed_eyes.\n\n"
                 f"Candidate search results:\n{candidate_text}\n\n"
@@ -250,7 +256,7 @@ def synthesize_tags(
     semantic_k: int,
     keyword_k: int,
     candidate_limit: int,
-    target_count: int,
+    target_count: int | None,
     min_count: int,
     max_tokens: int,
     search_query: str | None = None,
@@ -289,7 +295,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--semantic-k", type=int, default=40)
     parser.add_argument("--keyword-k", type=int, default=40)
     parser.add_argument("--candidate-limit", type=int, default=60)
-    parser.add_argument("--target-count", type=int, default=30)
+    parser.add_argument("--target-count", type=int, default=None)
     parser.add_argument("--min-count", type=int, default=0)
     parser.add_argument("--max-tokens", type=int, default=65536)
     parser.add_argument("--rewrite-tokens", type=int, default=65536)
