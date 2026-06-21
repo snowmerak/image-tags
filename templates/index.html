@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>image-tags</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+  </head>
+  <body>
+    <main class="app-shell">
+      <section class="panel input-panel">
+        <div class="panel-header">
+          <h1>image-tags</h1>
+          <span class="status" id="status">Ready</span>
+        </div>
+
+        <form id="tag-form">
+          <label for="prompt">Image description</label>
+          <textarea id="prompt" name="prompt" rows="5" placeholder="여고생, 긴 머리, 교복, 미소"></textarea>
+
+          <div class="controls">
+            <label>
+              Semantic
+              <input type="number" id="semantic-k" min="1" max="200" value="40">
+            </label>
+            <label>
+              Keyword
+              <input type="number" id="keyword-k" min="1" max="200" value="40">
+            </label>
+            <label>
+              Candidates
+              <input type="number" id="candidate-limit" min="1" max="200" value="60">
+            </label>
+            <label>
+              Target
+              <input type="number" id="target-count" min="1" max="300" placeholder="none">
+            </label>
+            <label>
+              Min count
+              <input type="number" id="min-count" min="0" value="0">
+            </label>
+          </div>
+
+          <label class="check-row">
+            <input type="checkbox" id="use-rewrite" checked>
+            Rewrite search query
+          </label>
+
+          <button type="submit" id="submit-button">Generate Tags</button>
+        </form>
+      </section>
+
+      <section class="panel output-panel">
+        <div class="result-header">
+          <h2>Generated Tags</h2>
+          <button type="button" id="copy-button">Copy</button>
+        </div>
+        <textarea id="generated" rows="7" readonly></textarea>
+
+        <div class="meta-grid">
+          <div>
+            <h3>Search Query</h3>
+            <pre id="search-query"></pre>
+          </div>
+          <div>
+            <h3>Log</h3>
+            <pre id="logs"></pre>
+          </div>
+        </div>
+
+        <details open>
+          <summary>Candidates</summary>
+          <pre id="candidates"></pre>
+        </details>
+
+        <details>
+          <summary>Raw Model Output</summary>
+          <pre id="raw-generated"></pre>
+        </details>
+      </section>
+    </main>
+
+    <script>
+      const form = document.querySelector("#tag-form");
+      const statusEl = document.querySelector("#status");
+      const submitButton = document.querySelector("#submit-button");
+      const generatedEl = document.querySelector("#generated");
+      const searchQueryEl = document.querySelector("#search-query");
+      const logsEl = document.querySelector("#logs");
+      const candidatesEl = document.querySelector("#candidates");
+      const rawGeneratedEl = document.querySelector("#raw-generated");
+      const copyButton = document.querySelector("#copy-button");
+
+      function numberValue(id) {
+        const value = document.querySelector(id).value;
+        return value === "" ? null : Number(value);
+      }
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        statusEl.textContent = "Running";
+        submitButton.disabled = true;
+        generatedEl.value = "";
+        searchQueryEl.textContent = "";
+        logsEl.textContent = "";
+        candidatesEl.textContent = "";
+        rawGeneratedEl.textContent = "";
+
+        const payload = {
+          prompt: document.querySelector("#prompt").value,
+          semantic_k: numberValue("#semantic-k"),
+          keyword_k: numberValue("#keyword-k"),
+          candidate_limit: numberValue("#candidate-limit"),
+          target_count: numberValue("#target-count"),
+          min_count: numberValue("#min-count"),
+          use_rewrite: document.querySelector("#use-rewrite").checked
+        };
+
+        try {
+          const response = await fetch("/api/synthesize", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify(payload)
+          });
+          const data = await response.json();
+          if (!response.ok) {
+            throw new Error(data.error || "Request failed");
+          }
+
+          generatedEl.value = data.generated || "";
+          searchQueryEl.textContent = data.search_query || "";
+          logsEl.textContent = (data.logs || []).join("\n");
+          candidatesEl.textContent = data.candidate_text || "";
+          rawGeneratedEl.textContent = data.raw_generated || "";
+          statusEl.textContent = data.used_fallback ? "Fallback" : "Done";
+        } catch (error) {
+          statusEl.textContent = "Error";
+          logsEl.textContent = String(error);
+        } finally {
+          submitButton.disabled = false;
+        }
+      });
+
+      copyButton.addEventListener("click", async () => {
+        await navigator.clipboard.writeText(generatedEl.value);
+        statusEl.textContent = "Copied";
+      });
+    </script>
+  </body>
+</html>
