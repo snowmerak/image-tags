@@ -6,6 +6,10 @@ __pycache__/
 # Embeddings (large file, must be generated locally)
 tags_embeddings.npy
 
+# Raw source data (large, re-generate or download if needed)
+danbooru_*.csv
+danbooru_tags.csv
+
 # OS
 .DS_Store
 Thumbs.db
