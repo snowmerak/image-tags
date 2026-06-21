@@ -26,11 +26,14 @@ import argparse
 import os
 import sys
 from collections import defaultdict
+from dataclasses import replace
 from glob import glob
 from pathlib import Path
 from typing import Dict, List, Set, Tuple, Optional
 
 import numpy as np
+
+from config import AppConfig, DEFAULT_CONFIG, OpenAIEndpointConfig
 
 try:
     from openai import OpenAI
@@ -273,8 +276,8 @@ class TagIndex:
         tags = idx.to_tags( idx.search("cat ears long hair", mode="keyword") )
     """
 
-    DEFAULT_LMSTUDIO_URL = "http://macmini:1234/v1"
-    DEFAULT_EMBED_MODEL = "text-embedding-qwen3-embedding-0.6b"
+    DEFAULT_LMSTUDIO_URL = DEFAULT_CONFIG.embedding.base_url
+    DEFAULT_EMBED_MODEL = DEFAULT_CONFIG.embedding.model
     DEFAULT_CSV = "tags_unified.csv"
     DEFAULT_EMB_FILE = "tags_embeddings.npy"
 
@@ -282,14 +285,23 @@ class TagIndex:
         self,
         csv_path: str = DEFAULT_CSV,
         embeddings_path: Optional[str] = None,
-        lmstudio_url: str = DEFAULT_LMSTUDIO_URL,
-        embed_model: str = DEFAULT_EMBED_MODEL,
+        lmstudio_url: Optional[str] = None,
+        embed_model: Optional[str] = None,
         load_embeddings: bool = True,
+        config: AppConfig = DEFAULT_CONFIG,
+        embedding_config: Optional[OpenAIEndpointConfig] = None,
     ):
+        endpoint = embedding_config or config.embedding
+        if lmstudio_url is not None:
+            endpoint = replace(endpoint, base_url=lmstudio_url)
+        if embed_model is not None:
+            endpoint = replace(endpoint, model=embed_model)
+
         self.csv_path = csv_path
         self.embeddings_path = embeddings_path or self.DEFAULT_EMB_FILE
-        self.lmstudio_url = lmstudio_url
-        self.embed_model = embed_model
+        self.embedding_config = endpoint
+        self.lmstudio_url = endpoint.base_url
+        self.embed_model = endpoint.model
 
         print(f"[TagIndex] 태그 로딩: {csv_path}")
         self.tags: List[dict] = load_unified(csv_path)
@@ -315,7 +327,10 @@ class TagIndex:
         if OpenAI is None:
             raise RuntimeError("openai 패키지가 필요합니다: pip install openai")
         if self._client is None:
-            self._client = OpenAI(base_url=self.lmstudio_url, api_key="lm-studio")
+            self._client = OpenAI(
+                base_url=self.embedding_config.base_url,
+                api_key=self.embedding_config.api_key,
+            )
         return self._client
 
     def embed(self, texts: List[str], batch_size: int = 64) -> np.ndarray:
@@ -492,6 +507,43 @@ class TagIndex:
     def to_tags(self, results: List[dict]) -> List[str]:
         """결과에서 tag만 추출 (프롬프트에 바로 사용)"""
         return [r["tag"] for r in results]
+
+
+class ChatGenerator:
+    """OpenAI-compatible chat client for tag candidate synthesis."""
+
+    def __init__(
+        self,
+        config: AppConfig = DEFAULT_CONFIG,
+        chat_config: Optional[OpenAIEndpointConfig] = None,
+    ):
+        self.chat_config = chat_config or config.chat
+        self._client: Optional[OpenAI] = None
+
+    def _get_client(self) -> OpenAI:
+        if OpenAI is None:
+            raise RuntimeError("openai 패키지가 필요합니다: pip install openai")
+        if self._client is None:
+            self._client = OpenAI(
+                base_url=self.chat_config.base_url,
+                api_key=self.chat_config.api_key,
+            )
+        return self._client
+
+    def generate(
+        self,
+        messages: List[dict],
+        temperature: float = 0.4,
+        max_tokens: int = 1024,
+    ) -> str:
+        client = self._get_client()
+        resp = client.chat.completions.create(
+            model=self.chat_config.model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+        return resp.choices[0].message.content or ""
 
 
 def semantic_search(tags: List[dict], query: str, limit: int = 20, **kwargs):
