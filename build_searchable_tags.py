@@ -8,14 +8,17 @@ LM Studio (text-embedding-qwen3-embedding-0.6b) 로 임베딩을 미리 생성�
 
 기본 동작은 semantic 검색입니다.
 
-사용법:
+사용법 (uv 권장):
     # 임베딩 한 번만 생성 (필수)
-    python build_searchable_tags.py --build-embeddings
+    uv run python build_searchable_tags.py --build-embeddings
 
     # 사용
+    uv run python -c '
     from build_searchable_tags import TagIndex
     idx = TagIndex()
-    tags = idx.to_tags( idx.search("교복 입은 긴 머리 소녀가 수줍게 웃는다") )
+    tags = idx.to_tags( idx.search("교복 입은 소녀가 미소짓는다") )
+    print(tags)
+    '
 """
 
 import csv
@@ -270,7 +273,7 @@ class TagIndex:
         tags = idx.to_tags( idx.search("cat ears long hair", mode="keyword") )
     """
 
-    DEFAULT_LMSTUDIO_URL = "http://localhost:1234/v1"
+    DEFAULT_LMSTUDIO_URL = "http://macmini:1234/v1"
     DEFAULT_EMBED_MODEL = "text-embedding-qwen3-embedding-0.6b"
     DEFAULT_CSV = "tags_unified.csv"
     DEFAULT_EMB_FILE = "tags_embeddings.npy"
@@ -281,6 +284,7 @@ class TagIndex:
         embeddings_path: Optional[str] = None,
         lmstudio_url: str = DEFAULT_LMSTUDIO_URL,
         embed_model: str = DEFAULT_EMBED_MODEL,
+        load_embeddings: bool = True,
     ):
         self.csv_path = csv_path
         self.embeddings_path = embeddings_path or self.DEFAULT_EMB_FILE
@@ -292,7 +296,7 @@ class TagIndex:
         print(f"[TagIndex] {len(self.tags):,}개 태그 로드 완료")
 
         self.embeddings: Optional[np.ndarray] = None
-        if os.path.exists(self.embeddings_path):
+        if load_embeddings and os.path.exists(self.embeddings_path):
             print(f"[TagIndex] 임베딩 로드: {self.embeddings_path}")
             embs = np.load(self.embeddings_path)
             if len(embs) == len(self.tags):
@@ -431,7 +435,7 @@ class TagIndex:
         if self.embeddings is None:
             raise RuntimeError(
                 "임베딩이 없습니다.\n"
-                "  python build_searchable_tags.py --build-embeddings\n"
+                "  uv run python build_searchable_tags.py --build-embeddings\n"
                 "를 먼저 실행하세요. (LM Studio가 실행 중이어야 합니다)"
             )
 
@@ -575,16 +579,19 @@ def main():
             csv_path=args.output,
             lmstudio_url=args.lmstudio_url,
             embed_model=args.embed_model,
+            load_embeddings=not args.force,
         )
         idx.build_embeddings(force=args.force)
 
     print("\n=== 사용 예시 ===")
+    print("uv run python -c '")
     print("from build_searchable_tags import TagIndex")
     print("idx = TagIndex()")
-    print("tags = idx.to_tags( idx.search('학교 교복 입은 소녀가 미소짓는다') )")
+    print("tags = idx.to_tags( idx.search(\"학교 교복 입은 소녀가 미소짓는다\") )")
     print("print(tags)   # 문장 semantic 검색 결과")
+    print("'")
     print()
-    print("키워드만 쓰고 싶으면: idx.search('cat ears', mode='keyword')")
+    print("키워드만 쓰고 싶으면: uv run python -c 'idx.search(\"cat ears\", mode=\"keyword\")'")
 
 
 if __name__ == "__main__":
