@@ -1,5 +1,6 @@
 import argparse
 import json
+import re
 import sys
 from typing import Any
 
@@ -7,20 +8,69 @@ from build_searchable_tags import ChatGenerator, TagIndex
 from config import DEFAULT_CONFIG
 
 
-KOREAN_SEARCH_HINTS = {
-    "여고생": "high school girl, schoolgirl, school uniform, serafuku",
-    "교복": "school uniform, serafuku",
-    "소녀": "girl, 1girl",
-    "여자": "girl, 1girl",
-    "긴 머리": "long hair",
-    "긴머리": "long hair",
-    "미소": "smile",
-    "웃": "smile",
+BASE_TAG_ALLOWLIST = {
+    "1girl",
+    "solo",
+    "school_uniform",
+    "schoolgirl",
+    "serafuku",
+    "sailor_collar",
+    "pleated_skirt",
+    "skirt",
+    "long_hair",
+    "smile",
+    "black_hair",
+    "brown_hair",
+    "blush",
+    "looking_at_viewer",
 }
 
 
+def is_over_specific_tag(tag: str) -> bool:
+    if tag in BASE_TAG_ALLOWLIST:
+        return False
+    over_specific_markers = (
+        "_high_school_uniform",
+        "_school_uniform",
+        "_girls_high_school_uniform",
+        "_private_high_school_uniform",
+        "_middle_school_uniform",
+        "_uniform_(",
+    )
+    return any(marker in tag for marker in over_specific_markers)
+
+
+def clean_tag_list(text: str, candidates: list[dict[str, Any]], limit: int) -> str:
+    cleaned = []
+    seen = set()
+
+    for raw in text.replace("\n", ",").split(","):
+        tag = raw.strip().strip("` .")
+        if not tag or tag in seen:
+            continue
+        if not is_valid_tag(tag):
+            continue
+        if is_over_specific_tag(tag):
+            continue
+        cleaned.append(tag)
+        seen.add(tag)
+        if len(cleaned) >= limit:
+            break
+
+    return ", ".join(cleaned)
+
+
+def is_valid_tag(tag: str) -> bool:
+    return bool(tag) and bool(re.fullmatch(r"[A-Za-z0-9_:'!().\-]+", tag))
+
+
 def fallback_tag_list(candidates: list[dict[str, Any]], limit: int) -> str:
-    return ", ".join(item["tag"] for item in candidates[:limit])
+    tags = [
+        item["tag"]
+        for item in candidates
+        if not is_over_specific_tag(item["tag"])
+    ]
+    return ", ".join(tags[:limit])
 
 
 def merge_candidates(
@@ -58,11 +108,18 @@ def merge_candidates(
 
     merged = list(candidates.values())
     for item in merged:
+        if is_over_specific_tag(item["tag"]):
+            item["rank_score"] *= 0.15
+            item["specificity_penalty"] = 2.0
+        else:
+            item["specificity_penalty"] = 0.0
+
         source_bonus = 0.2 if len(set(item["sources"])) > 1 else 0.0
         item["combined_score"] = (
             max(item["semantic_score"], item["keyword_score"])
             + item["rank_score"]
             + source_bonus
+            - item["specificity_penalty"]
         )
         item["sources"] = sorted(set(item["sources"]))
 
@@ -98,9 +155,15 @@ def build_chat_messages(
             "role": "system",
             "content": (
                 "Do not reason. Output only the final answer. "
-                "You synthesize Danbooru prompt tags from search candidates. "
-                "Use valid Danbooru-style tags with underscores. Prefer tags from "
-                "the candidate list. Remove duplicates and weakly related tags. "
+                "Create the best possible Danbooru-style image generation tag prompt "
+                "for the user's image description. Use concise tags with underscores. "
+                "Use the candidate tags as references, not as a mandatory checklist. "
+                "Add useful general, composition, appearance, clothing, expression, "
+                "and quality tags when they improve image generation. "
+                "Avoid character-specific, series-specific, school-specific, and "
+                "copyright-specific tags unless the image description names them. "
+                "Do not include multiple alternate school uniform variants. "
+                "Return no more tags than requested. "
                 "Return only a comma-separated tag list, with no explanation."
             ),
         },
@@ -108,9 +171,11 @@ def build_chat_messages(
             "role": "user",
             "content": (
                 f"Image description:\n{prompt}\n\n"
-                f"Target tag count: about {target_count}\n\n"
-                f"Candidate tags:\n{candidate_text}\n\n"
-                "Create the final tag list."
+                f"Target tag count: at most {target_count}\n\n"
+                "Useful baseline quality tags may include: masterpiece, best_quality, "
+                "highres, absurdres, detailed, detailed_face, detailed_eyes.\n\n"
+                f"Candidate search results:\n{candidate_text}\n\n"
+                "Create the strongest final image generation tag list."
             ),
         },
     ]
@@ -175,13 +240,7 @@ def rewrite_search_query(
             max_tokens=max_tokens,
         ).strip()
 
-    hints = [
-        hint
-        for keyword, hint in KOREAN_SEARCH_HINTS.items()
-        if keyword in prompt
-    ]
-    parts = [part for part in (rewritten, *hints) if part]
-    return ", ".join(parts) if parts else prompt
+    return rewritten or prompt
 
 
 def synthesize_tags(
@@ -295,6 +354,7 @@ def main() -> None:
     print(f"[main] Merged candidates: {len(candidates)}")
 
     generated = ""
+    final_tags = ""
     if not args.candidates_only:
         print(
             "[main] Calling chat model "
@@ -339,15 +399,19 @@ def main() -> None:
             if printed_reasoning_header or printed_response_header:
                 print()
         print(f"[main] Chat response chars: {len(generated)}")
+        final_tags = clean_tag_list(generated, candidates, args.target_count)
+        if not final_tags:
+            final_tags = fallback_tag_list(candidates, args.target_count)
 
     if args.as_json:
         print(json.dumps(
             {
                 "prompt": prompt,
                 "search_query": search_query,
-                "generated": generated or fallback_tag_list(candidates, args.target_count),
+                "generated": final_tags or fallback_tag_list(candidates, args.target_count),
+                "raw_generated": generated,
                 "candidates": candidates,
-                "used_fallback": not bool(generated),
+                "used_fallback": not bool(clean_tag_list(generated, candidates, args.target_count)),
             },
             ensure_ascii=False,
             indent=2,
@@ -358,9 +422,9 @@ def main() -> None:
         print("\nCandidates:")
         print(format_candidates(candidates))
 
-    if generated:
+    if final_tags:
         print("\nGenerated tags:")
-        print(generated)
+        print(final_tags)
     elif not args.candidates_only:
         print("\nGenerated tags:")
         print(fallback_tag_list(candidates, args.target_count))
