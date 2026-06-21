@@ -1,0 +1,23 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Embeddings (large file, must be generated locally)
+tags_embeddings.npy
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Python
+*.egg-info/
+dist/
+build/
+.venv/
+env/
