@@ -24,6 +24,7 @@ LM Studio (text-embedding-qwen3-embedding-0.6b) 로 임베딩을 미리 생성�
 import csv
 import argparse
 import os
+import re
 import sys
 from collections import defaultdict
 from dataclasses import replace
@@ -330,6 +331,7 @@ class TagIndex:
             self._client = OpenAI(
                 base_url=self.embedding_config.base_url,
                 api_key=self.embedding_config.api_key,
+                timeout=self.embedding_config.timeout_seconds,
             )
         return self._client
 
@@ -527,23 +529,108 @@ class ChatGenerator:
             self._client = OpenAI(
                 base_url=self.chat_config.base_url,
                 api_key=self.chat_config.api_key,
+                timeout=self.chat_config.timeout_seconds,
             )
         return self._client
 
     def generate(
         self,
         messages: List[dict],
-        temperature: float = 0.4,
-        max_tokens: int = 1024,
+        max_tokens: int = 65536,
     ) -> str:
         client = self._get_client()
         resp = client.chat.completions.create(
             model=self.chat_config.model,
             messages=messages,
-            temperature=temperature,
             max_tokens=max_tokens,
         )
-        return resp.choices[0].message.content or ""
+        message = resp.choices[0].message
+        if message.content:
+            return message.content
+
+        reasoning = getattr(message, "reasoning_content", None)
+        if reasoning:
+            return _extract_tag_list_from_reasoning(reasoning)
+
+        return ""
+
+    def stream_generate(
+        self,
+        messages: List[dict],
+        max_tokens: int = 65536,
+        on_reasoning=None,
+        on_content=None,
+    ) -> str:
+        client = self._get_client()
+        stream = client.chat.completions.create(
+            model=self.chat_config.model,
+            messages=messages,
+            max_tokens=max_tokens,
+            stream=True,
+        )
+
+        reasoning_parts = []
+        content_parts = []
+
+        for chunk in stream:
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+
+            reasoning = getattr(delta, "reasoning_content", None)
+            if reasoning:
+                reasoning_parts.append(reasoning)
+                if on_reasoning:
+                    on_reasoning(reasoning)
+
+            content = getattr(delta, "content", None)
+            if content:
+                content_parts.append(content)
+                if on_content:
+                    on_content(content)
+
+        content = "".join(content_parts).strip()
+        if content:
+            return content
+
+        reasoning = "".join(reasoning_parts)
+        if reasoning:
+            return _extract_tag_list_from_reasoning(reasoning)
+
+        return ""
+
+
+def _extract_tag_list_from_reasoning(reasoning: str) -> str:
+    candidates = []
+
+    def is_tag_list(text: str) -> bool:
+        tags = [tag.strip() for tag in text.split(",") if tag.strip()]
+        if len(tags) < 2:
+            return False
+        return all(re.fullmatch(r"[A-Za-z0-9_:'!().\-]+", tag) for tag in tags)
+
+    def add_candidate(text: str) -> None:
+        text = text.strip("` .")
+        if is_tag_list(text):
+            candidates.append(text)
+
+    for line in reasoning.splitlines():
+        line = line.strip()
+        if "," not in line:
+            continue
+
+        backtick_matches = re.findall(r"`([^`]+,[^`]+)`", line)
+        for match in backtick_matches:
+            add_candidate(match)
+
+        cleaned = re.sub(r"^[*\-\s]+", "", line)
+        cleaned = re.sub(r"^(final|result|tags|final list|final selection):\s*", "", cleaned, flags=re.I)
+        add_candidate(cleaned)
+
+    if not candidates:
+        return ""
+
+    return candidates[-1].strip()
 
 
 def semantic_search(tags: List[dict], query: str, limit: int = 20, **kwargs):
